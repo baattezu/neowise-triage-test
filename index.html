@@ -8,7 +8,12 @@
     body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; font: 1rem/1.5 system-ui, sans-serif; }
     textarea { box-sizing: border-box; display: block; width: 100%; margin: .5rem 0; padding: .5rem; font: inherit; }
     button { padding: .4rem .8rem; font: inherit; }
-    pre { white-space: pre-wrap; }
+    #result { margin-top: 1rem; }
+    .note { padding: .75rem 1rem; border-radius: .5rem; }
+    .manual { background: #fff4e5; border: 1px solid #f0b46a; }
+    .error { background: #fdecec; border: 1px solid #e59a9a; }
+    .draft { white-space: pre-wrap; padding: .75rem 1rem; border-left: 3px solid #4a7dff; background: #f5f7ff; }
+    .topic { font-weight: 600; }
   </style>
 </head>
 <body>
@@ -18,18 +23,67 @@
     <textarea id="message" rows="4"></textarea>
     <button type="submit">Разобрать заявку</button>
   </form>
-  <pre id="result" aria-live="polite"></pre>
+  <div id="result" aria-live="polite"></div>
   <script type="module">
     const form = document.querySelector("form");
+    const button = form.querySelector("button");
+    const message = document.querySelector("#message");
     const result = document.querySelector("#result");
+    const TOPICS = { delivery: "Доставка", pricing: "Цены", other: "Другое" };
+    let lastRequest = 0;
+
+    // Только textContent: черновик и тема приходят от модели и не должны исполняться как HTML.
+    function note(kind, text) {
+      const div = document.createElement("div");
+      div.className = `note ${kind}`;
+      div.textContent = text;
+      result.replaceChildren(div);
+    }
+
+    function showReady({ topic, draft }) {
+      const topicLine = document.createElement("p");
+      topicLine.append("Тема: ");
+      const strong = document.createElement("span");
+      strong.className = "topic";
+      strong.textContent = TOPICS[topic] ?? topic;
+      topicLine.append(strong);
+      const label = document.createElement("p");
+      label.textContent = "Черновик ответа (проверьте перед отправкой клиенту):";
+      const text = document.createElement("div");
+      text.className = "draft";
+      text.textContent = draft;
+      result.replaceChildren(topicLine, label, text);
+    }
+
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
-      const reply = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: document.querySelector("#message").value }),
-      });
-      result.textContent = JSON.stringify(await reply.json(), null, 2);
+      const text = message.value;
+      if (text.trim() === "") return note("error", "Введите текст заявки.");
+
+      const id = ++lastRequest;
+      result.replaceChildren(); // старый черновик не должен висеть, пока ждём новый
+      button.disabled = true;
+      button.textContent = "Разбираю…";
+      let data;
+      try {
+        const reply = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text }),
+        });
+        data = await reply.json();
+      } catch {
+        data = { status: "network_error" };
+      }
+      if (id !== lastRequest) return; // пришёл ответ на устаревший запрос
+      button.disabled = false;
+      button.textContent = "Разобрать заявку";
+
+      if (data.status === "ready") showReady(data);
+      else if (data.status === "manual_review")
+        note("manual", "AI не смог надёжно разобрать заявку. Определите тему и подготовьте ответ вручную.");
+      else if (data.status === "invalid_input") note("error", "Введите текст заявки.");
+      else note("error", "Сервис недоступен. Попробуйте ещё раз или разберите заявку вручную.");
     });
   </script>
 </body>
